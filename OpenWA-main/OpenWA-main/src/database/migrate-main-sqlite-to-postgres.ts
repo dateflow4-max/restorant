@@ -1,0 +1,725 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import type { DataSourceOptions } from 'typeorm';
+import {
+  DEFAULT_DATA_DIR,
+  MAX_TIMER_MS,
+  resolveNonNegativeIntEnv,
+  resolvePositiveIntEnv,
+} from '../config/configuration';
+import { postgresSchemaError } from '../config/env.validation';
+import { isSafeStorageKey } from '../common/utils/path-safety';
+import { containsNul } from '../common/validation/no-nul-character';
+import { loadCliEnv } from './load-cli-env';
+import { createMainDataSource, POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
+import { postgresUtcExtra } from './postgres-utc';
+
+interface SqliteStatement {
+  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown;
+  iterate(...params: unknown[]): IterableIterator<unknown>;
+}
+
+interface SqliteDatabase {
+  prepare(sql: string): SqliteStatement;
+  close(): void;
+}
+
+type BetterSqlite3Constructor = new (
+  filename: string,
+  options?: { readonly?: boolean; fileMustExist?: boolean; timeout?: number },
+) => SqliteDatabase;
+
+export interface TableMigrationCount {
+  read: number;
+  inserted: number;
+  skipped: number;
+}
+
+export interface MainMigrationCounts {
+  apiKeys: TableMigrationCount;
+  auditLogs: TableMigrationCount;
+  pluginRegistry: TableMigrationCount;
+  pluginKv: TableMigrationCount;
+}
+
+export interface PostgresQueryTarget {
+  query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+}
+
+export interface MigrateMainSqliteToPostgresOptions {
+  /** Path to the source SQLite main database (default: MAIN_SQLITE_PATH or ./data/main.sqlite). */
+  sqlitePath?: string;
+  /** Root directory containing `plugins/registry.json` and `plugins/<id>/key-*.json` (default: PLUGIN_STATE_DIR or ./data). */
+  dataDir?: string;
+  /** Target PostgreSQL query executor (DataSource or QueryRunner). */
+  target: PostgresQueryTarget;
+  /** Informational output callback (defaults to console.log). */
+  log?: (message: string) => void;
+  /** Warning output callback (defaults to console.warn). */
+  warn?: (message: string) => void;
+}
+
+const ENCODED_KEY_PREFIX = 'key-';
+const PG_INT32_MIN = -2_147_483_648;
+const PG_INT32_MAX = 2_147_483_647;
+
+function openSqliteReadonly(filePath: string): SqliteDatabase {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const BetterSqlite3 = require('better-sqlite3') as BetterSqlite3Constructor;
+  return new BetterSqlite3(filePath, { readonly: true, fileMustExist: true });
+}
+
+function encodeStorageKey(key: string): string {
+  return (
+    ENCODED_KEY_PREFIX +
+    Buffer.from(key, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+  );
+}
+
+function decodeStorageFileName(stem: string): string | null {
+  if (!stem.startsWith(ENCODED_KEY_PREFIX)) return null;
+  const encoded = stem.slice(ENCODED_KEY_PREFIX.length);
+  const padded = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4);
+  try {
+    const decoded = Buffer.from(padded, 'base64').toString('utf8');
+    return encodeStorageKey(decoded) === stem ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a SQLite `datetime` string (`YYYY-MM-DD HH:MM:SS[.SSS]`, stored in UTC without a zone)
+ * or an ISO timestamp into a UTC Date without shifting by the host timezone.
+ */
+export function parseSqliteUtcTimestamp(raw: unknown): Date | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed;
+    const parsed = new Date(normalized);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+/** Resolve the local SQLite main file path checked during PostgreSQL migration and boot warnings. */
+export function resolveLocalMainSqlitePath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MAIN_SQLITE_PATH?.trim() || path.join(DEFAULT_DATA_DIR, 'main.sqlite');
+}
+
+/**
+ * Inspect a local SQLite `main.sqlite` file read-only to check whether it holds existing API keys.
+ * Returns `null` when the file does not exist or is zero bytes, a key count when `api_keys` is
+ * readable, or `undefined` when a non-empty file exists on disk but could not be inspected.
+ */
+export function inspectLocalMainSqliteApiKeys(filePath: string): { exists: boolean; keyCount?: number } {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return { exists: false };
+  }
+  if (!stat.isFile() || stat.size === 0) {
+    return { exists: false };
+  }
+  let db: SqliteDatabase | undefined;
+  try {
+    db = openSqliteReadonly(filePath);
+    const hasTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'api_keys'`).get();
+    if (!hasTable) {
+      return { exists: true, keyCount: 0 };
+    }
+    const row = db.prepare(`SELECT COUNT(*) AS count FROM "api_keys"`).get() as { count?: number | string } | undefined;
+    return { exists: true, keyCount: Number(row?.count ?? 0) };
+  } catch {
+    return { exists: true, keyCount: undefined };
+  } finally {
+    db?.close();
+  }
+}
+
+function sqliteHasTable(db: SqliteDatabase, tableName: string): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName));
+}
+
+function sqliteColumnSet(db: SqliteDatabase, tableName: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>;
+  return new Set(rows.map(r => r.name));
+}
+
+function wasInserted(result: unknown): boolean {
+  if (!Array.isArray(result)) return false;
+  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
+    return result[0].length > 0;
+  }
+  return result.length > 0;
+}
+
+function parseSqliteBoolean(raw: unknown): boolean {
+  return raw === true || raw === 1 || raw === '1' || raw === 'true';
+}
+
+/**
+ * Strip NUL bytes (which PostgreSQL UTF-8 text/varchar rejects with 22021) and optionally clamp
+ * to a PostgreSQL varchar(N) character limit without splitting UTF-16 surrogate pairs.
+ */
+function sanitizePgString(raw: unknown, maxLength?: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  let str: string;
+  if (typeof raw === 'string') {
+    str = raw;
+  } else if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') {
+    str = String(raw);
+  } else if (Buffer.isBuffer(raw)) {
+    str = raw.toString('utf8');
+  } else {
+    str = JSON.stringify(raw);
+  }
+  const cleaned = str.includes('\u0000') ? str.split('\u0000').join('') : str;
+  if (maxLength === undefined || cleaned.length <= maxLength) return cleaned;
+  return Array.from(cleaned).slice(0, maxLength).join('');
+}
+
+/**
+ * Coerce a value to a PostgreSQL 32-bit signed integer within [min, 2147483647],
+ * returning `fallback` for nullish, non-numeric, fractional, or out-of-range values.
+ */
+function coercePgInt32<T extends number | null>(raw: unknown, fallback: T, min = PG_INT32_MIN): number | T {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return fallback;
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'bigint') {
+    if (raw < BigInt(min) || raw > BigInt(PG_INT32_MAX)) return fallback;
+    num = Number(raw);
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return fallback;
+    num = Number(trimmed);
+  } else {
+    return fallback;
+  }
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < min || num > PG_INT32_MAX) {
+    return fallback;
+  }
+  return num === 0 ? 0 : num;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as object | null;
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Validate a PostgreSQL identifier or hash varchar(N) value without silently truncating it.
+ * Rejects non-strings, empty strings, NUL bytes (PG 22021), and strings longer than `maxLength` chars (PG 22001).
+ */
+function validatePgIdentity(raw: unknown, maxLength: number): string | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.includes('\u0000')) return null;
+  if (Array.from(raw).length > maxLength) return null;
+  return raw;
+}
+
+function recordOutcome(counter: TableMigrationCount, inserted: boolean): void {
+  counter.read++;
+  if (inserted) counter.inserted++;
+  else counter.skipped++;
+}
+
+/**
+ * Idempotently copy existing main-connection state from a local SQLite `main.sqlite` and local
+ * plugin files (`<dataDir>/plugins/registry.json` and `<dataDir>/plugins/<id>/key-*.json`) into
+ * PostgreSQL using `ON CONFLICT DO NOTHING`. Preserves API key hashes and plugin config secrets
+ * verbatim (requires keeping the same `API_KEY_PEPPER`).
+ */
+export async function migrateMainSqliteToPostgres(
+  options: MigrateMainSqliteToPostgresOptions,
+): Promise<MainMigrationCounts> {
+  const sqlitePath = options.sqlitePath ?? resolveLocalMainSqlitePath();
+  const dataDir = options.dataDir ?? (process.env.PLUGIN_STATE_DIR?.trim() || DEFAULT_DATA_DIR);
+  const log = options.log ?? ((msg: string) => console.log(`[migrate-main] ${msg}`));
+  const warn = options.warn ?? ((msg: string) => console.warn(`[migrate-main] WARN: ${msg}`));
+  const { target } = options;
+
+  const counts: MainMigrationCounts = {
+    apiKeys: { read: 0, inserted: 0, skipped: 0 },
+    auditLogs: { read: 0, inserted: 0, skipped: 0 },
+    pluginRegistry: { read: 0, inserted: 0, skipped: 0 },
+    pluginKv: { read: 0, inserted: 0, skipped: 0 },
+  };
+
+  if (fs.existsSync(sqlitePath)) {
+    const db = openSqliteReadonly(sqlitePath);
+    try {
+      if (sqliteHasTable(db, 'api_keys')) {
+        const cols = sqliteColumnSet(db, 'api_keys');
+        const hasAllowedChats = cols.has('allowedChats');
+        const hasDeniedPermissions = cols.has('deniedPermissions');
+        const rows = db.prepare(`SELECT * FROM "api_keys"`).iterate() as IterableIterator<Record<string, unknown>>;
+        for (const row of rows) {
+          const id = sanitizePgString(row.id);
+          if (!id) {
+            warn('Skipping api_keys row: invalid or empty id');
+            recordOutcome(counts.apiKeys, false);
+            continue;
+          }
+          const keyHash = validatePgIdentity(row.keyHash, 64);
+          if (!keyHash) {
+            warn(`Skipping api_keys row "${id}": invalid keyHash (must be a non-empty string <= 64 chars without NUL)`);
+            recordOutcome(counts.apiKeys, false);
+            continue;
+          }
+          const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? createdAt;
+          const result = await target.query(
+            `INSERT INTO "api_keys" (
+               "id", "name", "keyHash", "keyPrefix", "role",
+               "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
+               "isActive", "expiresAt", "lastUsedAt", "usageCount", "createdAt", "updatedAt"
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT DO NOTHING
+             RETURNING "id"`,
+            [
+              id,
+              sanitizePgString(row.name, 100) ?? '',
+              keyHash,
+              sanitizePgString(row.keyPrefix, 12) ?? '',
+              sanitizePgString(row.role ?? 'operator', 20) || 'operator',
+              sanitizePgString(row.allowedIps),
+              sanitizePgString(row.allowedSessions),
+              hasAllowedChats ? sanitizePgString(row.allowedChats) : null,
+              hasDeniedPermissions ? sanitizePgString(row.deniedPermissions) : null,
+              parseSqliteBoolean(row.isActive),
+              parseSqliteUtcTimestamp(row.expiresAt),
+              parseSqliteUtcTimestamp(row.lastUsedAt),
+              coercePgInt32(row.usageCount, 0, 0),
+              createdAt,
+              updatedAt,
+            ],
+          );
+          recordOutcome(counts.apiKeys, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'audit_logs')) {
+        const rows = db.prepare(`SELECT * FROM "audit_logs"`).iterate() as IterableIterator<Record<string, unknown>>;
+        for (const row of rows) {
+          const id = sanitizePgString(row.id);
+          if (!id) {
+            warn('Skipping audit_logs row: invalid or empty id');
+            recordOutcome(counts.auditLogs, false);
+            continue;
+          }
+          const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
+          const result = await target.query(
+            `INSERT INTO "audit_logs" (
+               "id", "action", "severity", "apiKeyId", "apiKeyName",
+               "sessionId", "sessionName", "ipAddress", "userAgent",
+               "method", "path", "statusCode", "metadata", "errorMessage", "createdAt"
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT ("id") DO NOTHING
+             RETURNING "id"`,
+            [
+              id,
+              sanitizePgString(row.action, 50) ?? '',
+              sanitizePgString(row.severity ?? 'info', 10) || 'info',
+              sanitizePgString(row.apiKeyId, 36),
+              sanitizePgString(row.apiKeyName, 100),
+              sanitizePgString(row.sessionId, 36),
+              sanitizePgString(row.sessionName, 100),
+              sanitizePgString(row.ipAddress, 45),
+              sanitizePgString(row.userAgent, 500),
+              sanitizePgString(row.method, 10),
+              sanitizePgString(row.path, 500),
+              coercePgInt32(row.statusCode, null),
+              sanitizePgString(row.metadata),
+              sanitizePgString(row.errorMessage),
+              createdAt,
+            ],
+          );
+          recordOutcome(counts.auditLogs, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'plugin_registry')) {
+        const rows = db
+          .prepare(`SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"`)
+          .iterate() as IterableIterator<{
+          pluginId: unknown;
+          entryJson: unknown;
+          updatedAt: unknown;
+        }>;
+        for (const row of rows) {
+          const pluginId = validatePgIdentity(row.pluginId, 120);
+          if (!pluginId || typeof row.entryJson !== 'string') {
+            warn(
+              `Skipping plugin_registry row "${sanitizePgString(row.pluginId, 120) ?? '<unknown>'}": invalid pluginId or non-string entryJson`,
+            );
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          let parsedEntry: unknown;
+          try {
+            parsedEntry = JSON.parse(row.entryJson);
+          } catch (error) {
+            warn(
+              `Skipping plugin_registry row "${pluginId}": invalid entryJson (${
+                error instanceof Error ? error.message : String(error)
+              })`,
+            );
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          if (!isPlainObject(parsedEntry)) {
+            warn(`Skipping plugin_registry row "${pluginId}": entryJson must be a JSON object`);
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          if (containsNul(parsedEntry)) {
+            warn(`Skipping plugin_registry row "${pluginId}": entryJson contains NUL characters`);
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          const entryJson = JSON.stringify(parsedEntry);
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
+          const result = await target.query(
+            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+             VALUES ($1, $2, $3)
+             ON CONFLICT ("pluginId") DO NOTHING
+             RETURNING "pluginId"`,
+            [pluginId, entryJson, updatedAt],
+          );
+          recordOutcome(counts.pluginRegistry, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'plugin_kv')) {
+        const rows = db
+          .prepare(`SELECT "pluginId", "storageKey", "valueJson", "byteSize", "updatedAt" FROM "plugin_kv"`)
+          .iterate() as IterableIterator<{
+          pluginId: unknown;
+          storageKey: unknown;
+          valueJson: unknown;
+          byteSize: unknown;
+          updatedAt: unknown;
+        }>;
+        for (const row of rows) {
+          const pluginId = validatePgIdentity(row.pluginId, 120);
+          const storageKey = validatePgIdentity(row.storageKey, 255);
+          const rawValueJson = typeof row.valueJson === 'string' ? row.valueJson : null;
+          const valueJson = rawValueJson !== null ? sanitizePgString(rawValueJson) : null;
+          if (!pluginId || !storageKey || valueJson === null) {
+            warn(
+              `Skipping plugin_kv row (plugin="${sanitizePgString(row.pluginId, 120) ?? '<unknown>'}", key="${
+                sanitizePgString(row.storageKey, 255) ?? '<unknown>'
+              }"): invalid pluginId, storageKey, or non-string valueJson`,
+            );
+            recordOutcome(counts.pluginKv, false);
+            continue;
+          }
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
+          const computedByteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
+          const valueHadNulStripped = rawValueJson !== valueJson;
+          const byteSize = valueHadNulStripped ? computedByteSize : coercePgInt32(row.byteSize, computedByteSize, 0);
+          const result = await target.query(
+            `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT ("pluginId", "storageKey") DO NOTHING
+             RETURNING "storageKey"`,
+            [pluginId, storageKey, valueJson, byteSize, updatedAt],
+          );
+          recordOutcome(counts.pluginKv, wasInserted(result));
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } else {
+    warn(`Source SQLite main database not found at ${sqlitePath}; skipping SQLite tables.`);
+  }
+
+  const pluginsDir = path.join(dataDir, 'plugins');
+  const registryPath = path.join(pluginsDir, 'registry.json');
+  if (fs.existsSync(registryPath)) {
+    try {
+      const stat = fs.lstatSync(registryPath);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const raw = fs.readFileSync(registryPath, 'utf8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          warn(`Skipping ${registryPath}: expected a JSON array`);
+        } else {
+          for (const entry of parsed as unknown[]) {
+            if (!isPlainObject(entry)) {
+              warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
+            const pluginId = validatePgIdentity(entry.id, 120);
+            if (!pluginId) {
+              warn(
+                `Skipping plugin registry entry in ${registryPath}: invalid id (must be a non-empty string <= 120 chars without NUL)`,
+              );
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
+            if (containsNul(entry)) {
+              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
+            let entryJson: string | null = null;
+            try {
+              const serialized = JSON.stringify(entry);
+              entryJson = typeof serialized === 'string' ? serialized : null;
+            } catch (error) {
+              warn(
+                `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
+            if (entryJson === null) {
+              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: invalid entryJson`);
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
+            const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? stat.mtime;
+            try {
+              const result = await target.query(
+                `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT ("pluginId") DO NOTHING
+                 RETURNING "pluginId"`,
+                [pluginId, entryJson, updatedAt],
+              );
+              recordOutcome(counts.pluginRegistry, wasInserted(result));
+            } catch (error) {
+              warn(
+                `Failed to migrate plugin registry entry "${pluginId}" from ${registryPath}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+              recordOutcome(counts.pluginRegistry, false);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      warn(`Could not read ${registryPath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  if (fs.existsSync(pluginsDir)) {
+    let pluginEntries: fs.Dirent[] = [];
+    try {
+      const dirStat = fs.lstatSync(pluginsDir);
+      if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
+        pluginEntries = fs.readdirSync(pluginsDir, { withFileTypes: true });
+      }
+    } catch (error) {
+      warn(`Could not read ${pluginsDir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    for (const dirent of pluginEntries) {
+      if (!dirent.isDirectory() || dirent.isSymbolicLink() || dirent.name.startsWith('.')) continue;
+      const pluginId = validatePgIdentity(dirent.name, 120);
+      if (!pluginId) {
+        warn(
+          `Skipping plugin state directory "${sanitizePgString(dirent.name, 120) ?? '<unknown>'}": invalid pluginId (must be <= 120 chars without NUL)`,
+        );
+        continue;
+      }
+      const pluginDir = path.join(pluginsDir, pluginId);
+      let files: string[];
+      try {
+        files = fs.readdirSync(pluginDir);
+      } catch (error) {
+        warn(
+          `Could not read plugin state directory ${pluginDir}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
+      for (const file of files) {
+        if (!file.startsWith(ENCODED_KEY_PREFIX) || !file.endsWith('.json') || file.includes('.tmp.')) continue;
+        const filePath = path.join(pluginDir, file);
+        let fileStat: fs.Stats;
+        try {
+          fileStat = fs.lstatSync(filePath);
+        } catch {
+          continue;
+        }
+        if (!fileStat.isFile() || fileStat.isSymbolicLink()) continue;
+        const stem = file.slice(0, -'.json'.length);
+        const decodedKey = decodeStorageFileName(stem);
+        if (decodedKey === null || !isSafeStorageKey(decodedKey)) continue;
+        const storageKey = validatePgIdentity(decodedKey, 255);
+        if (!storageKey) {
+          warn(`Skipping plugin KV file ${filePath}: invalid storageKey (must be <= 255 chars without NUL)`);
+          continue;
+        }
+
+        let rawJson: string;
+        try {
+          rawJson = fs.readFileSync(filePath, 'utf8');
+          JSON.parse(rawJson);
+        } catch (error) {
+          warn(
+            `Invalid JSON in plugin KV file ${filePath} (key "${storageKey}"): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          continue;
+        }
+        const valueJson = sanitizePgString(rawJson);
+        if (valueJson === null) {
+          warn(`Skipping plugin KV file ${filePath} (key "${storageKey}"): invalid valueJson`);
+          continue;
+        }
+        const byteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
+        try {
+          const result = await target.query(
+            `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT ("pluginId", "storageKey") DO NOTHING
+             RETURNING "storageKey"`,
+            [pluginId, storageKey, valueJson, byteSize, fileStat.mtime],
+          );
+          recordOutcome(counts.pluginKv, wasInserted(result));
+        } catch (error) {
+          warn(
+            `Failed to migrate plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          recordOutcome(counts.pluginKv, false);
+        }
+      }
+    }
+  }
+
+  log(
+    `Migration summary: ` +
+      `api_keys (read=${counts.apiKeys.read}, inserted=${counts.apiKeys.inserted}, skipped=${counts.apiKeys.skipped}), ` +
+      `audit_logs (read=${counts.auditLogs.read}, inserted=${counts.auditLogs.inserted}, skipped=${counts.auditLogs.skipped}), ` +
+      `plugin_registry (read=${counts.pluginRegistry.read}, inserted=${counts.pluginRegistry.inserted}, skipped=${counts.pluginRegistry.skipped}), ` +
+      `plugin_kv (read=${counts.pluginKv.read}, inserted=${counts.pluginKv.inserted}, skipped=${counts.pluginKv.skipped})`,
+  );
+  log('Preserved existing API key hashes and plugin config values; keep the same API_KEY_PEPPER on PostgreSQL.');
+
+  return counts;
+}
+
+export function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOptions {
+  const schema = env.MAIN_DATABASE_SCHEMA?.trim() || env.POSTGRES_SCHEMA?.trim() || 'public';
+  const schemaEnvName = env.MAIN_DATABASE_SCHEMA?.trim() ? 'MAIN_DATABASE_SCHEMA' : 'POSTGRES_SCHEMA';
+  const schemaErr = postgresSchemaError(schema, schemaEnvName);
+  if (schemaErr) throw new Error(schemaErr);
+
+  const useCustomSearchPath = schema !== 'public';
+  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000, MAX_TIMER_MS);
+  const database =
+    env.MAIN_DATABASE_NAME?.trim() ||
+    (env.DATABASE_TYPE?.trim() === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
+    'openwa';
+  const sourceGlob = (...segments: string[]): string => path.join(__dirname, ...segments).replace(/\\/g, '/');
+
+  return {
+    type: 'postgres',
+    schema,
+    host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
+    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(env.DATABASE_PORT, 5432, 65535), 65535),
+    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim() || undefined,
+    password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
+    database,
+    entities: [
+      sourceGlob('..', 'modules', 'auth', '**', '*.entity{.ts,.js}'),
+      sourceGlob('..', 'modules', 'audit', '**', '*.entity{.ts,.js}'),
+      sourceGlob('..', 'core', 'plugins', '**', '*.entity{.ts,.js}'),
+    ],
+    migrations: [sourceGlob('migrations-main', '*{.ts,.js}')],
+    migrationsTableName: POSTGRES_MAIN_MIGRATIONS_TABLE,
+    synchronize: false,
+    logging: env.DATABASE_LOGGING === 'true',
+    ssl:
+      env.DATABASE_SSL === 'true'
+        ? {
+            rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
+          }
+        : false,
+    extra: {
+      ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
+      max: resolveNonNegativeIntEnv(env.DATABASE_POOL_SIZE, 10),
+      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000, MAX_TIMER_MS),
+      connectionTimeoutMillis,
+    },
+  };
+}
+
+function parseCliArgs(argv: string[]): { sqlitePath?: string; dataDir?: string; help: boolean } {
+  let sqlitePath: string | undefined;
+  let dataDir: string | undefined;
+  let help = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--sqlite' && argv[i + 1]) {
+      sqlitePath = argv[++i];
+    } else if (arg === '--data-dir' && argv[i + 1]) {
+      dataDir = argv[++i];
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${arg}`);
+    }
+  }
+  return { sqlitePath, dataDir, help };
+}
+
+async function runCli(): Promise<void> {
+  loadCliEnv();
+  const { sqlitePath, dataDir, help } = parseCliArgs(process.argv.slice(2));
+  if (help) {
+    console.log(
+      'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>]\n' +
+        'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
+    );
+    return;
+  }
+  if ((process.env.MAIN_DATABASE_TYPE || 'sqlite').trim() !== 'postgres') {
+    throw new Error('MAIN_DATABASE_TYPE must be set to "postgres" before running migrate-main-sqlite-to-postgres');
+  }
+  const pgOptions = buildPostgresMainOptionsFromEnv(process.env);
+  const ds = await createMainDataSource(pgOptions);
+  try {
+    await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: ds,
+    });
+  } finally {
+    await ds.destroy();
+  }
+}
+
+if (require.main === module) {
+  runCli().catch((error: unknown) => {
+    console.error(`[migrate-main] ERROR: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}

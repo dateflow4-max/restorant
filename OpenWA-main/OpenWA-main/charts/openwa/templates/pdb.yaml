@@ -1,0 +1,14 @@
+{{- $pdb := .Values.podDisruptionBudget | default dict }}
+{{- if $pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "openwa.fullname" . }}
+  labels:
+    {{- include "openwa.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ ternary 1 $pdb.minAvailable (kindIs "invalid" $pdb.minAvailable) }}
+  selector:
+    matchLabels:
+      {{- include "openwa.selectorLabels" . | nindent 6 }}
+{{- end }}

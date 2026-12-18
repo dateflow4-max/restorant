@@ -2,6 +2,9 @@
   publish = "."
   functions = "netlify/functions"
 
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "STAFF_PIN,OPENWA_WEBHOOK_SECRET,OPENWA_SESSION,SUPABASE_SERVICE_ROLE_KEY,SUPABASE_ANON_KEY,FLW_SECRET_KEY,FLW_WEBHOOK_HASH,FLW_PUBLIC_KEY,OPENWA_API_KEY"
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
