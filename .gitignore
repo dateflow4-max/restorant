@@ -1,0 +1,10 @@
+node_modules/
+.env
+.netlify/
+
+# Large / duplicate assets
+*.zip
+"index (1).html"
+"send-messages (1).js"
+loyalty_prototype_v3.html
+files_update_extracted/

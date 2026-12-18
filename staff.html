@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Table Rewards · Staff</title>
+<style>
+  * { box-sizing: border-box; margin:0; padding:0; }
+  :root { --bg:#140d07; --panel:#22170e; --panel2:#2c1f12; --line:rgba(212,175,95,0.22); --gold:#d4af5f; --gold-hi:#f5deA0; --gold-lo:#9a7430; --cream:#f6eddb; --muted:rgba(246,237,219,0.6); --danger:#e88a6a; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background:var(--bg); color:var(--cream); min-height:100vh; display:flex; justify-content:center; padding:16px; }
+  .app { width:100%; max-width:480px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:18px; margin-bottom:14px; }
+  h1 { font-size:22px; font-weight:650; }
+  h2 { font-size:16px; font-weight:600; }
+  .eyebrow { font-size:11px; text-transform:uppercase; letter-spacing:1.5px; color:var(--gold); margin-bottom:6px; }
+  .muted { color:var(--muted); font-size:13px; line-height:1.5; }
+  .btn { display:block; width:100%; margin-top:10px; padding:13px; border:none; border-radius:12px; cursor:pointer; font-size:15px; font-weight:600; color:#1a1108;
+    background: linear-gradient(180deg,#f5deA0,#d4af5f 50%,#9a7430); box-shadow: inset 0 1px 0 rgba(255,255,255,.5); }
+  .btn.ghost { background:transparent; color:var(--gold); border:1px solid var(--line); box-shadow:none; }
+  .btn.small { display:inline-block; width:auto; margin-top:0; padding:7px 12px; font-size:13px; border-radius:10px; }
+  .btn:disabled { opacity:.45; }
+  input { width:100%; padding:13px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--cream); font-size:16px; outline:none; margin-top:8px; }
+  input:focus { border-color:var(--gold); }
+  video { width:100%; border-radius:14px; background:#000; margin-top:10px; display:none; }
+  video.on { display:block; }
+  .badge { display:inline-block; padding:5px 11px; border-radius:20px; font-size:12px; background:rgba(212,175,95,.15); color:var(--gold); border:1px solid var(--line); }
+  .badge.warn { color:#f0c98a; }
+  .badge.bad { color:var(--danger); }
+  .order { padding:12px 0; border-bottom:1px solid var(--line); }
+  .order:last-child { border-bottom:none; }
+  .order .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .order small { color:var(--muted); display:block; margin-top:3px; font-size:12.5px; line-height:1.4; }
+  .toast { position:fixed; top:14px; left:50%; transform:translate(-50%,-150%); background:var(--panel2); border:1px solid var(--gold); padding:11px 16px; border-radius:12px; font-size:14px; transition: transform .4s cubic-bezier(.2,.9,.3,1.2); z-index:9; max-width:90%; }
+  .toast.show { transform:translate(-50%,0); }
+  .hidden { display:none !important; }
+  .result { margin-top:12px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- PIN gate -->
+  <div class="panel" id="gate">
+    <div class="eyebrow">Staff</div>
+    <h1>Enter staff PIN</h1>
+    <input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off">
+    <button class="btn" id="btnPin">Open</button>
+  </div>
+
+  <!-- Main -->
+  <div id="main" class="hidden">
+    <div class="panel">
+      <div class="eyebrow">Check a customer code</div>
+      <h2>Scan or type the code</h2>
+      <p class="muted">Ask the customer to show their code or QR. Point the camera at it.</p>
+      <video id="cam" playsinline muted></video>
+      <button class="btn" id="btnScan">Open camera</button>
+      <input id="manual" placeholder="Or type the code, e.g. MARY-7K2P" autocapitalize="characters">
+      <button class="btn ghost" id="btnManual">Check code</button>
+      <div class="result" id="codeResult"></div>
+    </div>
+
+    <div class="panel">
+      <div class="row" style="display:flex;justify-content:space-between;align-items:center">
+        <div><div class="eyebrow">Orders</div><h2>Today's orders</h2></div>
+        <button class="btn small ghost" id="btnRefresh">Refresh</button>
+      </div>
+      <div id="orders" style="margin-top:8px"><p class="muted">Loading…</p></div>
+    </div>
+
+    <div class="panel">
+      <div class="eyebrow">Slow Day Blast</div>
+      <h2>Promo blast (WhatsApp)</h2>
+      <p class="muted">Queues one message per opted-in customer only, sent with spaced delays.</p>
+      <textarea id="blastBody" rows="3" placeholder="e.g. Slow day! 50% off all mains today. Show this message."></textarea>
+      <select id="blastAudience">
+        <option value="all">All opted-in customers</option>
+        <option value="unredeemed">Customers with unredeemed codes</option>
+        <option value="loyal">Loyal customers (paid orders)</option>
+      </select>
+      <button class="btn" id="btnBlast">Send blast</button>
+      <div class="result" id="blastResult"></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<canvas id="scanCanvas" style="display:none"></canvas>
+<script>
+  const $ = id => document.getElementById(id);
+  let PIN = sessionStorage.getItem("tr_pin") || "";
+  const fmt = n => Number(n).toLocaleString("en-US") + " UGX";
+
+  function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400); }
+
+  async function staff(action, extra = {}) {
+    const r = await fetch("/api/staff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-staff-pin": PIN },
+      body: JSON.stringify({ action, ...extra }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { PIN = ""; sessionStorage.removeItem("tr_pin"); $("main").classList.add("hidden"); $("gate").classList.remove("hidden"); throw new Error("Wrong PIN"); }
+    if (!r.ok) throw new Error(j.error || "Something went wrong");
+    return j;
+  }
+
+  function open() { $("gate").classList.add("hidden"); $("main").classList.remove("hidden"); loadOrders(); }
+
+  $("btnPin").onclick = () => { PIN = $("pin").value.trim(); sessionStorage.setItem("tr_pin", PIN); loadOrders().then(() => open()).catch(e => toast(e.message)); };
+  if (PIN) open();
+
+  // ----- Code check -----
+  function renderCode(d) {
+    const cls = d.status === "valid" ? "" : "warn";
+    const label = d.status === "valid" ? "Valid" : d.status === "used" ? "Already used" : "Expired";
+    $("codeResult").innerHTML = `
+      <span class="badge ${cls}">${label}</span>
+      <p class="muted" style="margin-top:8px"><b style="color:var(--cream)">${d.name || "Customer"}</b> · ${d.code}</p>
+      <p class="muted">Free appetizer ${d.status === "valid" ? "· applied when the order is placed" : ""}</p>`;
+  }
+  async function checkCode(code) {
+    try { renderCode(await staff("check", { code: code.trim().toUpperCase() })); }
+    catch (e) { $("codeResult").innerHTML = `<span class="badge bad">${e.message}</span>`; }
+  }
+  $("btnManual").onclick = () => { if ($("manual").value.trim()) checkCode($("manual").value); };
+  $("manual").addEventListener("keydown", e => { if (e.key === "Enter") $("btnManual").click(); });
+
+  // Camera scanner (Chrome and Android browsers). On other browsers, use the typed code.
+  let stream = null, scanning = false;
+  $("btnScan").onclick = async () => {
+    if (stream) { stopCam(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast("Camera not available on this browser. Type the code instead.");
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      const v = $("cam"); v.srcObject = stream; v.classList.add("on"); await v.play();
+      $("btnScan").textContent = "Stop camera";
+      scanning = true; scanLoop();
+    } catch (e) {
+      toast("Camera permission denied. Type the code instead.");
+    }
+  };
+  function stopCam() {
+    scanning = false;
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; $("cam").classList.remove("on"); $("btnScan").textContent = "Open camera";
+  }
+  async function scanLoop() {
+    const canvas = document.getElementById("scanCanvas");
+    const ctx = canvas.getContext("2d");
+    const v = $("cam");
+    while (scanning) {
+      await new Promise(r => setTimeout(r, 250));
+      if (!scanning || v.readyState < 2 || v.videoWidth === 0) continue;
+      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const result = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+      if (result) {
+        const value = result.data.trim();
+        stopCam();
+        $("manual").value = value;
+        checkCode(value);
+        return;
+      }
+    }
+  }
+
+  // ----- Orders -----
+  async function loadOrders() {
+    const box = $("orders");
+    try {
+      const d = await staff("orders");
+      if (!d.orders.length) { box.innerHTML = `<p class="muted">No open orders.</p>`; return; }
+      box.innerHTML = "";
+      d.orders.forEach(o => {
+        const items = (o.order_items || []).map(i => `${i.qty} × ${i.name}`).join(", ");
+        const paid = o.status === "paid";
+        const el = document.createElement("div");
+        el.className = "order";
+        el.innerHTML = `
+          <div class="row">
+            <div><b>Table ${o.table_no}</b> · ${o.customers?.name || "Guest"}</div>
+            <span class="badge ${paid ? "" : "warn"}">${paid ? "Paid" : "Waiting"}</span>
+          </div>
+          <small>${items}</small>
+          <div class="row" style="margin-top:6px">
+            <small>${fmt(o.total)}${o.discount ? " · reward applied" : ""}</small>
+            ${paid ? "" : `<button class="btn small" data-paid="${o.id}">Mark cash paid</button>`}
+          </div>`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("[data-paid]").forEach(b => b.onclick = async () => {
+        b.disabled = true;
+        try { await staff("mark_paid", { order_id: b.dataset.paid }); toast("Marked as paid"); loadOrders(); }
+        catch (e) { toast(e.message); b.disabled = false; }
+      });
+    } catch (e) { box.innerHTML = `<p class="muted">${e.message}</p>`; }
+  }
+  $("btnRefresh").onclick = loadOrders;
+  setInterval(() => { if (PIN && !$("main").classList.contains("hidden")) loadOrders(); }, 20000);
+
+  // ----- Slow Day Blast -----
+  $("btnBlast").onclick = async () => {
+    const body = $("blastBody").value.trim();
+    const audience = $("blastAudience").value;
+    const box = $("blastResult");
+    if (!body) { toast("Type a message first"); return; }
+    try {
+      const r = await fetch("/api/blast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-staff-pin": PIN },
+        body: JSON.stringify({ body, audience }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Blast failed");
+      box.innerHTML = `<span class="badge">Queued ${j.queued} message(s) for ${j.audience} audience.</span>`;
+      toast("Blast queued — send-whatsapp will deliver with spaced delays.");
+    } catch (e) { box.innerHTML = `<span class="badge bad">${e.message}</span>`; }
+  };
+</script>
+</body>
+</html>

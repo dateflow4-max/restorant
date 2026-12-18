@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Table Rewards</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #140d07; --panel: #22170e; --panel2: #2c1f12; --line: rgba(212,175,95,0.22);
+    --gold: #d4af5f; --gold-hi: #f5deA0; --gold-lo: #9a7430; --cream: #f6eddb;
+    --muted: rgba(246,237,219,0.6); --danger: #e88a6a;
+  }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--cream);
+    background: var(--bg); display:flex; justify-content:center; min-height:100vh; padding:16px; padding-top: max(16px, env(safe-area-inset-top)); }
+  .app { width:100%; max-width:400px; }
+  .panel { background: var(--panel); border:1px solid var(--line); border-radius:22px; padding:20px; box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+  .screen { display:none; }
+  .screen.active { display:block; animation: rise .45s cubic-bezier(.2,.8,.2,1); }
+  @keyframes rise { from { opacity:0; transform: translateY(12px); } to { opacity:1; transform:none; } }
+  h1 { font-size:26px; font-weight:650; letter-spacing:-.3px; line-height:1.15; }
+  h2 { font-size:17px; font-weight:600; }
+  .sub { color: var(--muted); font-size:14px; line-height:1.5; margin-top:8px; }
+  .eyebrow { font-size:11px; text-transform:uppercase; letter-spacing:1.6px; color: var(--gold); margin-bottom:8px; }
+  .btn { display:block; width:100%; margin-top:12px; padding:14px; border:none; border-radius:14px; cursor:pointer; font-size:15px; font-weight:600; color:#1a1108;
+    background: linear-gradient(180deg, #f5deA0 0%, #d4af5f 50%, #9a7430 100%); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 8px 20px rgba(212,175,95,.22); transition: transform .15s, filter .2s; }
+  .btn:hover { filter: brightness(1.06); }
+  .btn:active { transform: scale(.98); }
+  .btn:disabled { opacity:.45; cursor:wait; }
+  .btn.ghost { background: transparent; color: var(--gold); border:1px solid var(--line); box-shadow:none; }
+  .btn.small { display:inline-block; width:auto; margin-top:0; padding:7px 14px; font-size:13px; border-radius:11px; }
+  .field { margin-top:14px; }
+  .field label { display:block; font-size:12px; color: var(--muted); margin-bottom:6px; }
+  .field input, textarea { width:100%; padding:13px 14px; border-radius:12px; border:1px solid var(--line); background: var(--bg); color: var(--cream); font-size:16px; outline:none; font-family:inherit; transition: border-color .2s, box-shadow .2s; }
+  .field input:focus, textarea:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(212,175,95,.18); }
+  .field.bad input { border-color: var(--danger); animation: shake .4s; }
+  .err { color: var(--danger); font-size:12.5px; margin-top:6px; min-height:16px; opacity:0; transform: translateY(-4px); transition: all .25s; }
+  .err.show { opacity:1; transform:none; }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-6px)} 75%{transform:translateX(6px)} }
+  .code-wrap { text-align:center; padding:22px 12px; }
+  .code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size:32px; font-weight:700; letter-spacing:3px; margin:14px 0 6px;
+    background: linear-gradient(180deg, #f5deA0, #d4af5f 60%, #9a7430); -webkit-background-clip:text; background-clip:text; color:transparent; animation: pop .6s cubic-bezier(.2,.9,.3,1.3); }
+  @keyframes pop { from { transform: scale(.7); opacity:0; } to { transform:scale(1); opacity:1; } }
+  #qr { display:inline-block; padding:10px; background: var(--gold-hi); border-radius:14px; margin-top:6px; min-height:40px; }
+  #qr img, #qr canvas { display:block; }
+  .copy { font-size:13px; color: var(--gold); background:none; border:1px solid var(--line); border-radius:10px; padding:7px 14px; cursor:pointer; margin-top:10px; }
+  .copy.done { color:#1a1108; background: var(--gold); }
+  .chatbar { display:flex; gap:8px; padding:8px; background: var(--bg); border:1px solid var(--line); border-radius:16px; position:sticky; top:8px; z-index:4; }
+  .chatbar input { flex:1; background:transparent; border:none; outline:none; color:var(--cream); font-size:16px; padding:9px 8px; }
+  .chatbar input::placeholder { color: var(--muted); }
+  .chatbar button { border:none; border-radius:11px; padding:0 16px; background: linear-gradient(180deg,#f5deA0,#d4af5f 55%,#9a7430); color:#1a1108; font-weight:600; cursor:pointer; }
+  .thread { margin-top:10px; display:flex; flex-direction:column; gap:8px; }
+  .bubble { padding:12px 14px; border-radius:14px; font-size:14px; line-height:1.5; background: var(--panel2); border:1px solid var(--line); animation: rise .35s both; }
+  .bubble.me { align-self:flex-end; background: rgba(212,175,95,.14); max-width:80%; }
+  .typing { display:inline-flex; gap:5px; align-items:center; padding:6px 2px; }
+  .typing i { width:7px; height:7px; border-radius:50%; background: var(--gold); animation: blink 1.2s infinite; }
+  .typing i:nth-child(2){ animation-delay:.2s } .typing i:nth-child(3){ animation-delay:.4s }
+  @keyframes blink { 0%,80%,100%{ opacity:.25 } 40%{ opacity:1 } }
+  .menu-title { display:flex; justify-content:space-between; align-items:center; margin:18px 2px 8px; }
+  .row { display:flex; align-items:center; gap:12px; padding:12px; margin-bottom:8px; background: var(--panel2); border:1px solid var(--line); border-radius:16px; animation: rise .4s both; }
+  .row .img { width:56px; height:56px; flex-shrink:0; border-radius:14px; display:grid; place-items:center; font-size:30px; background: linear-gradient(180deg,#3a2818,#241809); border:1px solid var(--line); }
+  .row .info { flex:1; min-width:0; }
+  .row .name { font-size:15px; font-weight:600; }
+  .row .note { font-size:12px; color: var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .price { font-size:13px; color: var(--gold); margin-top:4px; }
+  .stepper { display:flex; align-items:center; gap:8px; }
+  .stepper button { width:30px; height:30px; border-radius:50%; border:1px solid var(--line); background: var(--bg); color: var(--gold); font-size:17px; cursor:pointer; }
+  .stepper span { min-width:18px; text-align:center; font-weight:600; }
+  .cartbar { position:fixed; left:50%; transform: translateX(-50%); bottom:18px; width:calc(100% - 32px); max-width:368px; padding:14px 18px; display:flex; justify-content:space-between; align-items:center;
+    border-radius:18px; cursor:pointer; background: linear-gradient(180deg,#f5deA0,#d4af5f 55%,#9a7430); color:#1a1108; font-weight:600; box-shadow: 0 12px 30px rgba(0,0,0,.5); transition: transform .3s cubic-bezier(.2,.9,.3,1.2), opacity .3s; z-index:6; }
+  .cartbar.hide { transform: translate(-50%, 120px); opacity:0; pointer-events:none; }
+  .line { display:flex; justify-content:space-between; padding:12px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  .total { display:flex; justify-content:space-between; font-size:17px; font-weight:650; margin-top:14px; color: var(--gold); }
+  .badge { display:inline-block; padding:5px 11px; border-radius:20px; font-size:12px; background: rgba(212,175,95,.15); color: var(--gold); border:1px solid var(--line); }
+  .badge.warn { color:#f0c98a; }
+  .stars { display:flex; justify-content:center; gap:10px; margin:16px 0; }
+  .stars button { font-size:34px; background:none; border:none; cursor:pointer; color:#5a4526; transition: transform .15s, color .2s; }
+  .stars button.on { color: var(--gold); text-shadow: 0 0 14px rgba(212,175,95,.5); }
+  .stars button:active { transform: scale(.85); }
+  .spinner { width:38px; height:38px; margin: 18px auto; border-radius:50%; border:3px solid var(--line); border-top-color: var(--gold); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  video { width:100%; border-radius:14px; background:#000; margin-top:12px; display:none; }
+  video.on { display:block; }
+  .toast { position:fixed; top:16px; left:50%; transform: translate(-50%, -150%); padding:12px 18px; border-radius:14px; font-size:14px; z-index:20; max-width:360px; text-align:center;
+    background: var(--panel2); border:1px solid var(--gold); transition: transform .45s cubic-bezier(.2,.9,.3,1.2); }
+  .toast.show { transform: translate(-50%, 0); }
+  .foot { color: var(--muted); font-size:12px; line-height:1.5; margin-top:14px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 0. Scan the table QR (shown when the link has no table number) -->
+  <div class="screen" id="scanTable">
+    <div class="panel">
+      <div class="eyebrow">Start here</div>
+      <h1>Scan the QR code on your table</h1>
+      <p class="sub">Point your camera at the code, or type your table number.</p>
+      <video id="tcam" playsinline muted></video>
+      <button class="btn" id="tScan">Open camera</button>
+      <div class="field"><label>Table number</label><input id="tManual" inputmode="numeric" placeholder="e.g. 4"><div class="err" id="eTable"></div></div>
+      <button class="btn ghost" id="tGo">Continue</button>
+    </div>
+  </div>
+
+  <!-- 1. Offer -->
+  <div class="screen" id="scan">
+    <div class="panel">
+      <div class="eyebrow" id="tableLabel">Table</div>
+      <h1>Would you like a free appetizer on your next visit?</h1>
+      <p class="sub">Takes less than a minute.</p>
+      <button class="btn" id="goSignup">Yes, I want it</button>
+      <button class="btn ghost" id="goMenuNow">Not now, show me the menu</button>
+    </div>
+  </div>
+
+  <!-- 2. Signup -->
+  <div class="screen" id="signup">
+    <div class="panel">
+      <div class="eyebrow">Sign up</div>
+      <h1>Almost there</h1>
+      <p class="sub">We only ask for what we need to send your reminder.</p>
+      <div class="field" id="fName"><label>Name</label><input id="inName" placeholder="Mary Nakato" autocomplete="name"><div class="err" id="eName"></div></div>
+      <div class="field" id="fPhone"><label>Phone number</label><input id="inPhone" placeholder="0700 000 000" inputmode="tel" autocomplete="tel"><div class="err" id="ePhone"></div></div>
+      <div class="field" id="fBday"><label>Birthday</label><input id="inBday" type="date"><div class="err" id="eBday"></div></div>
+      <button class="btn" id="btnSignup">Get my code</button>
+      <button class="btn ghost" data-go="scan">Back</button>
+    </div>
+  </div>
+
+  <!-- 3. Code -->
+  <div class="screen" id="code">
+    <div class="panel code-wrap">
+      <div class="eyebrow">Your reward</div>
+      <h1>Free appetizer</h1>
+      <div class="code" id="codeText">----</div>
+      <div id="qr"></div><br>
+      <button class="copy" id="btnCopy">Copy code</button>
+      <p class="sub" id="validText">Valid for 14 days</p>
+      <button class="btn" id="goMenu">Open menu</button>
+    </div>
+  </div>
+
+  <!-- 4. Menu -->
+  <div class="screen" id="menu">
+    <div class="chatbar">
+      <input id="chatIn" placeholder="Ask: cheapest, chicken, gluten-free…" autocomplete="off">
+      <button id="chatSend">Ask</button>
+    </div>
+    <div class="thread" id="thread"></div>
+    <div class="menu-title"><h2>Menu</h2><span class="badge" id="rewardBadge" style="display:none">Reward applied</span></div>
+    <div id="rows"><div class="spinner"></div></div>
+  </div>
+
+  <!-- 5. Order -->
+  <div class="screen" id="order">
+    <div class="panel">
+      <div class="eyebrow">Your order</div>
+      <h1>Review</h1>
+      <div id="orderLines" style="margin-top:10px"></div>
+      <div class="total"><span>Total</span><span id="orderTotal">0 UGX</span></div>
+      <p class="foot" id="rewardNote"></p>
+      <button class="btn" id="btnPay">Pay by card</button>
+      <button class="btn ghost" id="btnCashOrder">Order now, pay cash at table</button>
+      <button class="btn ghost" data-go="menu">Keep browsing</button>
+    </div>
+  </div>
+
+  <!-- 6. Status -->
+  <div class="screen" id="status">
+    <div class="panel code-wrap">
+      <div class="eyebrow" id="statusEyebrow">Order</div>
+      <h1 id="statusTitle">Checking payment</h1>
+      <div class="spinner" id="statusSpin"></div>
+      <p class="sub" id="statusText">Please wait a moment.</p>
+      <button class="btn ghost hidden" id="btnNewOrder">Order more</button>
+    </div>
+  </div>
+
+  <!-- 7. Review -->
+  <div class="screen" id="review">
+    <div class="panel">
+      <div class="eyebrow">Thank you for dining with us</div>
+      <h1>How was your visit?</h1>
+      <div class="stars" id="stars">
+        <button data-s="1">★</button><button data-s="2">★</button><button data-s="3">★</button><button data-s="4">★</button><button data-s="5">★</button>
+      </div>
+      <div class="field"><label>Tell us more (optional)</label><textarea id="reviewText" rows="3" placeholder="What did you enjoy?"></textarea></div>
+      <button class="btn" id="btnReview">Post on Google</button>
+      <p class="foot">Your reward doesn't depend on this review.</p>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="cartbar hide" id="cartbar"><span id="cartCount">0 items</span><span id="cartSum">0</span></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<canvas id="scanCanvas" style="display:none"></canvas>
+<script>
+  const $ = id => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const S = {
+    table: params.get("table"),
+    orderParam: params.get("order"),
+    customer: JSON.parse(localStorage.getItem("tr_customer") || "null"),
+    dishes: [],
+    cart: {},
+    orderId: null,
+    stars: 0,
+    poll: null,
+  };
+  const fmt = n => Number(n).toLocaleString("en-US") + " UGX";
+  $("tableLabel").textContent = "Table " + (S.table || "");
+
+  function toast(msg, ok = true) {
+    const t = $("toast"); t.textContent = msg; t.style.color = ok ? "var(--gold-hi)" : "var(--danger)";
+    t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3200);
+  }
+
+  // Calls a Netlify function. Shows the real reason when something fails.
+  async function api(path, opts = {}) {
+    let r;
+    try {
+      r = await fetch("/api/" + path, {
+        method: opts.method || "GET",
+        headers: { "Content-Type": "application/json" },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (e) {
+      throw new Error("No connection. Check your internet and try again.");
+    }
+    const j = await r.json().catch(() => null);
+    if (!r.ok) {
+      const e = new Error((j && j.error) || `Server error (${r.status}). Please try again.`);
+      e.field = j && j.field;
+      throw e;
+    }
+    return j;
+  }
+
+  function show(id) {
+    document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+    $(id).classList.add("active");
+    updateCart();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  document.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => show(b.dataset.go)));
+
+  // ----- Start -----
+  function start() {
+    if (S.orderParam) return showOrderStatus(S.orderParam);
+    if (!S.table && !S.customer) return show("scanTable");
+    if (S.customer) return goMenu();
+    show("scan");
+  }
+
+  // ----- Table scanner -----
+  function parseTable(value) {
+    const v = String(value || "").trim();
+    try { const t = new URL(v).searchParams.get("table"); if (t) return t; } catch (e) {}
+    return /^\d{1,3}$/.test(v) ? v : null;
+  }
+  function goToTable(n) {
+    if (!n) { $("eTable").textContent = "Enter a table number, like 4."; $("eTable").classList.add("show"); return; }
+    window.location.href = "/?table=" + encodeURIComponent(n);
+  }
+  $("tGo").onclick = () => goToTable(parseTable($("tManual").value));
+  $("tManual").addEventListener("keydown", e => { if (e.key === "Enter") $("tGo").click(); });
+
+  let tStream = null, tScanning = false;
+  $("tScan").onclick = async () => {
+    if (tStream) { stopTableCam(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast("Camera not available on this browser. Type your table number.", false); return;
+    }
+    try {
+      tStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      const v = $("tcam"); v.srcObject = tStream; v.classList.add("on"); await v.play();
+      $("tScan").textContent = "Stop camera"; tScanning = true; scanTableLoop();
+    } catch (e) { toast("Camera permission denied. Type your table number.", false); }
+  };
+  function stopTableCam() {
+    tScanning = false;
+    if (tStream) tStream.getTracks().forEach(t => t.stop());
+    tStream = null; $("tcam").classList.remove("on"); $("tScan").textContent = "Open camera";
+  }
+  async function scanTableLoop() {
+    const canvas = $("scanCanvas");
+    const ctx = canvas.getContext("2d");
+    const v = $("tcam");
+    while (tScanning) {
+      await new Promise(r => setTimeout(r, 250));
+      if (!tScanning || v.readyState < 2 || v.videoWidth === 0) continue;
+      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const result = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+      if (result) {
+        const n = parseTable(result.data);
+        if (n) { stopTableCam(); goToTable(n); return; }
+      }
+    }
+  }
+
+  // ----- Offer -----
+  $("goSignup").onclick = () => show("signup");
+  $("goMenuNow").onclick = () => goMenu();
+  $("goMenu").onclick = () => goMenu();
+
+  // ----- Signup -----
+  function setErr(field, errId, msg) {
+    const f = $(field), e = $(errId);
+    if (msg) { e.textContent = msg; e.classList.add("show"); f.classList.add("bad"); setTimeout(() => f.classList.remove("bad"), 420); return false; }
+    e.classList.remove("show"); return true;
+  }
+  $("btnSignup").onclick = async () => {
+    const name = $("inName").value.trim(), phone = $("inPhone").value.trim(), birthday = $("inBday").value;
+    let ok = true;
+    ok = setErr("fName", "eName", name.length < 2 ? "Please enter your name." : "") && ok;
+    ok = setErr("fPhone", "ePhone", !/^(\+?256|0)[\d\s]{9,13}$/.test(phone) ? "Enter a valid number, like 0700 000 000." : "") && ok;
+    const today = new Date().toISOString().slice(0, 10);
+    ok = setErr("fBday", "eBday", !birthday ? "Add your birthday so we can send your gift." : (birthday > today ? "Birthday can't be in the future." : "")) && ok;
+    if (!ok) { toast("Please check the highlighted fields", false); return; }
+
+    const btn = $("btnSignup"); btn.disabled = true; btn.textContent = "Creating your code…";
+    try {
+      const d = await api("signup", { method: "POST", body: { name, phone, birthday } });
+      S.customer = { name: d.name, code: d.code, expires_at: d.expires_at, reminder_at: d.reminder_at };
+      localStorage.setItem("tr_customer", JSON.stringify(S.customer));
+      renderCode(d.returning);
+      show("code");
+    } catch (e) {
+      if (e.field) {
+        const map = { name: ["fName", "eName"], phone: ["fPhone", "ePhone"], birthday: ["fBday", "eBday"] };
+        const [f, er] = map[e.field]; setErr(f, er, e.message);
+      }
+      toast(e.message, false);
+    } finally { btn.disabled = false; btn.textContent = "Get my code"; }
+  };
+
+  function renderCode(returning) {
+    $("codeText").textContent = S.customer.code;
+    $("qr").innerHTML = "";
+    if (window.QRCode) new QRCode($("qr"), { text: S.customer.code, width: 150, height: 150, colorDark: "#1a1108", colorLight: "#f5deA0" });
+    const days = Math.max(1, Math.ceil((new Date(S.customer.expires_at) - Date.now()) / 864e5));
+    $("validText").textContent = `Valid for ${days} days`;
+    if (returning) toast("Welcome back. Your code is still active.");
+  }
+  $("btnCopy").onclick = async () => {
+    const b = $("btnCopy");
+    try { await navigator.clipboard.writeText(S.customer.code); }
+    catch (e) { const ta = document.createElement("textarea"); ta.value = S.customer.code; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+    b.textContent = "Copied"; b.classList.add("done");
+    setTimeout(() => { b.textContent = "Copy code"; b.classList.remove("done"); }, 1600);
+  };
+
+  // ----- Menu (guests can browse; the code is only needed for the reward) -----
+  async function goMenu() {
+    $("rewardBadge").style.display = S.customer ? "inline-block" : "none";
+    show("menu");
+    if (!S.dishes.length) await loadDishes();
+    renderRows();
+  }
+  async function loadDishes() {
+    $("rows").innerHTML = `<div class="spinner"></div>`;
+    try {
+      const d = await api("menu");
+      S.dishes = d.dishes || [];
+    } catch (e) {
+      $("rows").innerHTML = `<p class="sub">${e.message}</p><button class="btn small" id="retryMenu">Try again</button>`;
+      $("retryMenu").onclick = () => goMenu();
+      return false;
+    }
+    return true;
+  }
+  function renderRows() {
+    const box = $("rows"); box.innerHTML = "";
+    if (!S.dishes.length) { box.innerHTML = `<p class="sub">The menu is not available yet.</p>`; return; }
+    S.dishes.forEach((d, i) => {
+      const q = S.cart[d.id] || 0;
+      const r = document.createElement("div");
+      r.className = "row"; r.style.animationDelay = (i * 0.05) + "s";
+      r.innerHTML = `
+        <div class="img">${d.emoji || "🍽️"}</div>
+        <div class="info"><div class="name">${d.name}</div><div class="note">${d.note || ""}</div><div class="price">${fmt(d.price)}</div></div>
+        <div class="stepper"><button data-id="${d.id}" data-a="-1">−</button><span>${q}</span><button data-id="${d.id}" data-a="1">+</button></div>`;
+      box.appendChild(r);
+    });
+    box.querySelectorAll("button[data-id]").forEach(b => b.onclick = () => changeQty(b.dataset.id, +b.dataset.a));
+  }
+  function changeQty(id, delta) {
+    S.cart[id] = Math.max(0, (S.cart[id] || 0) + delta);
+    if (!S.cart[id]) delete S.cart[id];
+    renderRows(); updateCart();
+  }
+  function totals() {
+    let count = 0, sum = 0;
+    Object.entries(S.cart).forEach(([id, q]) => { const d = S.dishes.find(x => x.id === id); if (d) { count += q; sum += d.price * q; } });
+    return { count, sum };
+  }
+  function updateCart() {
+    const { count, sum } = totals();
+    const bar = $("cartbar");
+    bar.classList.toggle("hide", count === 0 || !$("menu").classList.contains("active"));
+    $("cartCount").textContent = count + (count === 1 ? " item" : " items");
+    $("cartSum").textContent = fmt(sum);
+    bar.onclick = () => { renderOrder(); show("order"); };
+  }
+
+  // Menu chat: answers from the loaded dishes, shown at the top with a loading animation
+  function addBubble(html, me = false) {
+    const b = document.createElement("div");
+    b.className = "bubble" + (me ? " me" : ""); b.innerHTML = html;
+    $("thread").prepend(b); return b;
+  }
+  function answerFor(q) {
+    const D = S.dishes; let list = [], msg = "";
+    const num = q.match(/(\d+)\s*k?/);
+    if (q.includes("gluten")) { list = D.filter(d => d.gluten_free); msg = "These are gluten-free from our menu data. Staff confirm allergies before serving."; }
+    else if (q.includes("cheap") || q.includes("budget") || q.includes("least")) { list = [...D].sort((a, b) => a.price - b.price).slice(0, 3); msg = "Our most affordable options:"; }
+    else if (num && q.includes("under")) { const limit = parseInt(num[1]) * (num[0].includes("k") || parseInt(num[1]) < 1000 ? 1000 : 1); list = D.filter(d => d.price <= limit); msg = list.length ? `Under ${fmt(limit)}:` : `Nothing under ${fmt(limit)}.`; }
+    else if (q.includes("bean")) { list = D.filter(d => d.id === "beans"); msg = "Yes, beans and posho:"; }
+    else if (q.includes("chicken")) { list = D.filter(d => d.tags.includes("chicken")); msg = "Our chicken dishes:"; }
+    else if (q.includes("fish")) { list = D.filter(d => d.tags.includes("fish")); msg = "Our fish dish:"; }
+    else if (q.includes("veg")) { list = D.filter(d => d.tags.includes("vegetarian")); msg = "Vegetarian options:"; }
+    else if (q.includes("appetizer") || q.includes("starter") || q.includes("free") || q.includes("reward")) { list = D.filter(d => d.tags.includes("appetizer")); msg = "Your free appetizer works on these:"; }
+    else msg = "I can help with dishes, prices and dietary needs. Try \"cheapest\", \"chicken\" or \"gluten-free\".";
+    return { msg, list };
+  }
+  function askMenu() {
+    const raw = $("chatIn").value.trim(); if (!raw) return;
+    $("chatIn").value = "";
+    addBubble(raw.replace(/</g, "&lt;"), true);
+    const typing = addBubble(`<span class="typing"><i></i><i></i><i></i></span>`);
+    setTimeout(() => {
+      const { msg, list } = answerFor(raw.toLowerCase());
+      typing.innerHTML = msg + list.map(d => `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px">
+          <span>${d.emoji || ""} ${d.name} · ${fmt(d.price)}</span>
+          <button class="btn small" data-add="${d.id}">Add</button></div>`).join("");
+      typing.querySelectorAll("[data-add]").forEach(b => b.onclick = () => changeQty(b.dataset.add, 1));
+    }, 800);
+  }
+  $("chatSend").onclick = askMenu;
+  $("chatIn").addEventListener("keydown", e => { if (e.key === "Enter") askMenu(); });
+
+  // ----- Order -----
+  function appetizerDiscount() {
+    if (!S.customer) return 0;
+    const prices = Object.keys(S.cart)
+      .map(id => S.dishes.find(x => x.id === id))
+      .filter(d => d && d.tags.includes("appetizer"))
+      .map(d => d.price);
+    return prices.length ? Math.min(...prices) : 0;
+  }
+  function renderOrder() {
+    const box = $("orderLines"); box.innerHTML = "";
+    Object.entries(S.cart).forEach(([id, q]) => {
+      const d = S.dishes.find(x => x.id === id); if (!d) return;
+      const row = document.createElement("div"); row.className = "line";
+      row.innerHTML = `<span>${d.emoji || ""} ${d.name} × ${q}</span><span>${fmt(d.price * q)}</span>`;
+      box.appendChild(row);
+    });
+    if (!Object.keys(S.cart).length) box.innerHTML = "<p class='sub'>Your order is empty.</p>";
+    const { sum } = totals();
+    const discount = appetizerDiscount();
+    $("orderTotal").textContent = fmt(sum - discount);
+    $("rewardNote").textContent = discount ? `Your free appetizer saves ${fmt(discount)}.` : (S.customer ? "" : "Sign up for a free appetizer on your next visit.");
+  }
+
+  async function placeOrder(payByCard) {
+    if (!Object.keys(S.cart).length) { toast("Add something to your order first", false); return; }
+    const btn = payByCard ? $("btnPay") : $("btnCashOrder");
+    btn.disabled = true;
+    try {
+      const items = Object.entries(S.cart).map(([id, qty]) => ({ id, qty }));
+      const o = await api("order", { method: "POST", body: { code: S.customer?.code, table_no: S.table || "1", items } });
+      S.orderId = o.order_id; S.cart = {}; updateCart();
+      if (payByCard && o.total > 0) {
+        const p = await api("pay", { method: "POST", body: { order_id: o.order_id } });
+        window.location.href = p.link;
+        return;
+      }
+      showOrderStatus(o.order_id, true);
+    } catch (e) {
+      toast(e.message, false);
+    } finally { btn.disabled = false; }
+  }
+  $("btnPay").onclick = () => placeOrder(true);
+  $("btnCashOrder").onclick = () => placeOrder(false);
+
+  // ----- Status (after returning from card payment, or after a cash order) -----
+  async function showOrderStatus(id, fromCash = false) {
+    S.orderId = id;
+    show("status");
+    $("statusSpin").classList.remove("hidden");
+    $("statusTitle").textContent = "Checking payment";
+    $("statusText").textContent = fromCash ? "Your order is with the kitchen. Pay staff at your table." : "Please wait a moment.";
+    $("btnNewOrder").classList.add("hidden");
+    clearInterval(S.poll);
+    let tries = 0;
+    const check = async () => {
+      try {
+        const o = await api("order?id=" + encodeURIComponent(id));
+        if (o.status === "paid") {
+          clearInterval(S.poll);
+          $("statusTitle").textContent = "Payment received";
+          $("statusText").textContent = "Thank you! Your order is on its way to the table.";
+          $("statusSpin").classList.add("hidden");
+          setTimeout(() => showReview(), 1800);
+          return;
+        }
+        if (fromCash) {
+          clearInterval(S.poll);
+          $("statusEyebrow").textContent = "Order #" + id.slice(0, 6).toUpperCase();
+          $("statusTitle").textContent = "Order sent to kitchen";
+          $("statusSpin").classList.add("hidden");
+          $("btnNewOrder").classList.remove("hidden");
+        }
+      } catch (e) { /* keep trying */ }
+      tries++;
+      if (tries > 40) {
+        clearInterval(S.poll); $("statusSpin").classList.add("hidden");
+        $("statusTitle").textContent = "Still waiting"; $("statusText").textContent = "Ask staff to confirm your payment.";
+      }
+    };
+    await check();
+    if (!fromCash && S.orderId === id && !S.poll) S.poll = setInterval(check, 3000);
+  }
+  $("btnNewOrder").onclick = () => { S.orderId = null; S.cart = {}; history.replaceState(null, "", "/?table=" + (S.table || "1")); goMenu(); };
+
+  // ----- Review -----
+  function showReview() { S.stars = 0; document.querySelectorAll("#stars button").forEach(b => b.classList.remove("on")); show("review"); }
+  document.querySelectorAll("#stars button").forEach(b => b.onclick = () => {
+    S.stars = +b.dataset.s;
+    document.querySelectorAll("#stars button").forEach((x, i) => x.classList.toggle("on", i < S.stars));
+  });
+  $("btnReview").onclick = async () => {
+    if (!S.stars) { toast("Tap a star rating first", false); return; }
+    const btn = $("btnReview"); btn.disabled = true;
+    try {
+      const d = await api("review", { method: "POST", body: { order_id: S.orderId, stars: S.stars, comment: $("reviewText").value } });
+      toast("Thank you for your review!");
+      if (d.google_url) window.open(d.google_url, "_blank");
+      setTimeout(() => show("scan"), 1200);
+    } catch (e) { toast(e.message, false); }
+    finally { btn.disabled = false; }
+  };
+
+  start();
+</script>
+</body>
+</html>

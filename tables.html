@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table QR Codes – Table Rewards</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f0e8; padding: 24px; }
+  h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+  p { font-size: 14px; color: #666; margin-bottom: 20px; }
+  .controls { display: flex; gap: 10px; align-items: center; margin-bottom: 24px; flex-wrap: wrap; }
+  .controls input { padding: 9px 12px; border: 1px solid #ccc; border-radius: 10px; font-size: 15px; width: 80px; }
+  .controls button { padding: 9px 18px; background: #1a1108; color: #d4af5f; border: none; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .controls button:hover { background: #2c1f12; }
+  .grid { display: flex; flex-wrap: wrap; gap: 20px; }
+  .card { background: #fff; border-radius: 18px; padding: 20px 16px; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,.10); width: 180px; }
+  .card .label { font-size: 13px; color: #888; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px; }
+  .card .table-num { font-size: 26px; font-weight: 700; color: #1a1108; margin-bottom: 10px; }
+  .card .qr { display: inline-block; }
+  .card .url { font-size: 10px; color: #aaa; margin-top: 8px; word-break: break-all; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .controls { display: none; }
+    .card { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<h1>Table QR Codes</h1>
+<p>Each QR code opens the menu for that table. Print and laminate these cards.</p>
+
+<div class="controls">
+  <label for="count" style="font-size:14px;font-weight:600">Tables:</label>
+  <input type="number" id="count" value="10" min="1" max="99">
+  <label for="baseUrl" style="font-size:14px;font-weight:600">Site URL:</label>
+  <input type="text" id="baseUrl" placeholder="https://yoursite.netlify.app" style="width:260px">
+  <button id="generate">Generate</button>
+  <button onclick="window.print()">🖨 Print</button>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+  function generate() {
+    const count = Math.max(1, Math.min(99, parseInt(document.getElementById("count").value) || 10));
+    let base = document.getElementById("baseUrl").value.trim();
+    if (!base) base = window.location.origin;
+    base = base.replace(/\/$/, "");
+
+    const grid = document.getElementById("grid");
+    grid.innerHTML = "";
+
+    for (let i = 1; i <= count; i++) {
+      const url = base + "/?table=" + i;
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="label">Table</div>
+        <div class="table-num">${i}</div>
+        <div class="qr" id="qr${i}"></div>
+        <div class="url">${url}</div>`;
+      grid.appendChild(card);
+      new QRCode(document.getElementById("qr" + i), {
+        text: url,
+        width: 140,
+        height: 140,
+        colorDark: "#1a1108",
+        colorLight: "#ffffff",
+      });
+    }
+  }
+
+  // Auto-fill site URL from current origin if not on file://
+  const base = document.getElementById("baseUrl");
+  if (location.protocol !== "file:") base.value = location.origin;
+
+  generate();
+  document.getElementById("generate").addEventListener("click", generate);
+</script>
+</body>
+</html>
