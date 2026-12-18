@@ -151,20 +151,9 @@ alter table messages
   add column if not exists idempotency_key text unique;
 
 -- Extend the kind check constraint for referral / blast message types
-do $$
-begin
-  if not exists (
-    select 1 from pg_constraint
-    where conname = 'messages_kind_check' and conrelid = 'messages'::regclass
-  ) then
-    alter table messages
-      add constraint messages_kind_check check (kind in ('welcome','reminder_day7','final_day14','review','birthday','referral','blast'));
-  else
-    drop constraint if exists messages_kind_check;
-    alter table messages
-      add constraint messages_kind_check check (kind in ('welcome','reminder_day7','final_day14','review','birthday','referral','blast'));
-  end if;
-end $$;
+alter table messages drop constraint if exists messages_kind_check;
+alter table messages
+  add constraint messages_kind_check check (kind in ('welcome','reminder_day7','final_day14','review','birthday','referral','blast'));
 
 -- Campaigns: slow-day blast records
 create table if not exists campaigns (
