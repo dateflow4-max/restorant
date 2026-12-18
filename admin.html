@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Table Rewards · Admin</title>
+<style>
+  * { box-sizing: border-box; margin:0; padding:0; }
+  :root { --bg:#140d07; --panel:#22170e; --panel2:#2c1f12; --line:rgba(212,175,95,0.22); --gold:#d4af5f; --gold-hi:#f5deA0; --gold-lo:#9a7430; --cream:#f6eddb; --muted:rgba(246,237,219,0.6); --danger:#e88a6a; --ok:#7ec98a; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--cream); min-height:100vh; }
+  .wrap { max-width:720px; margin:0 auto; padding:14px; padding-bottom:40px; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  h1 { font-size:20px; font-weight:650; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:16px; margin-bottom:14px; }
+  h2 { font-size:15px; font-weight:600; margin-bottom:8px; }
+  .eyebrow { font-size:11px; text-transform:uppercase; letter-spacing:1.4px; color:var(--gold); margin-bottom:6px; }
+  .muted { color:var(--muted); font-size:13px; line-height:1.5; }
+  .tabs { display:flex; gap:6px; overflow-x:auto; margin-bottom:12px; padding-bottom:4px; }
+  .tab { flex-shrink:0; padding:9px 14px; border-radius:20px; border:1px solid var(--line); background:transparent; color:var(--muted); font-size:13px; font-weight:600; cursor:pointer; }
+  .tab.on { background:var(--gold); color:#1a1108; border-color:var(--gold); }
+  .btn { display:block; width:100%; margin-top:10px; padding:13px; border:none; border-radius:12px; cursor:pointer; font-size:15px; font-weight:600; color:#1a1108; background:linear-gradient(180deg,#f5deA0,#d4af5f 50%,#9a7430); }
+  .btn.ghost { background:transparent; color:var(--gold); border:1px solid var(--line); box-shadow:none; }
+  .btn.small { display:inline-block; width:auto; margin:0; padding:7px 12px; font-size:13px; border-radius:10px; }
+  .btn:disabled { opacity:.45; }
+  input, select, textarea { width:100%; padding:11px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--cream); font-size:15px; outline:none; margin-top:7px; font-family:inherit; }
+  input:focus, select:focus, textarea:focus { border-color:var(--gold); }
+  textarea { resize:vertical; }
+  label { font-size:12px; color:var(--muted); display:block; margin-top:8px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .card { background:var(--panel2); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .card .num { font-size:22px; font-weight:700; color:var(--gold-hi); }
+  .card .lbl { font-size:12px; color:var(--muted); margin-top:2px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:none; }
+  .badge { display:inline-block; padding:4px 10px; border-radius:20px; font-size:11px; background:rgba(212,175,95,.15); color:var(--gold); border:1px solid var(--line); }
+  .badge.ok { color:var(--ok); } .badge.warn { color:#f0c98a; } .badge.bad { color:var(--danger); }
+  .dish { display:flex; gap:10px; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
+  .dish:last-child { border-bottom:none; }
+  .dish img { width:52px; height:52px; border-radius:10px; object-fit:cover; background:var(--panel); flex-shrink:0; }
+  .dish .info { flex:1; min-width:0; } .dish .info .n { font-weight:600; font-size:14px; } .dish .info .s { font-size:12px; color:var(--muted); }
+  .toast { position:fixed; top:12px; left:50%; transform:translate(-50%,-160%); background:var(--panel2); border:1px solid var(--gold); padding:11px 16px; border-radius:12px; font-size:14px; z-index:30; max-width:90%; transition:transform .4s cubic-bezier(.2,.9,.3,1.2); }
+  .toast.show { transform:translate(-50%,0); }
+  .hidden { display:none !important; }
+  .slide { animation:fade .25s both; } @keyframes fade { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+  .thumb { width:100%; height:120px; object-fit:cover; border-radius:12px; margin-top:8px; border:1px solid var(--line); display:none; }
+  .muted-sm { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- PIN gate -->
+  <div class="panel" id="gate">
+    <div class="eyebrow">Admin</div>
+    <h1>Enter admin PIN</h1>
+    <p class="muted">Same PIN as the staff dashboard.</p>
+    <input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off">
+    <button class="btn" id="btnPin">Open dashboard</button>
+  </div>
+
+  <div id="main" class="hidden">
+    <div class="topbar">
+      <h1>Admin dashboard</h1>
+      <button class="btn ghost small" id="btnLogout">Lock</button>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-tab="overview">Overview</button>
+      <button class="tab" data-tab="menu">Menu</button>
+      <button class="tab" data-tab="customers">Customers</button>
+      <button class="tab" data-tab="orders">Orders &amp; codes</button>
+      <button class="tab" data-tab="messages">Messages</button>
+      <button class="tab" data-tab="whatsapp">WhatsApp</button>
+    </div>
+
+    <!-- Overview -->
+    <section class="slide" id="tab-overview">
+      <div class="grid" id="stats"></div>
+      <div class="panel">
+        <div class="row"><div><div class="eyebrow">WhatsApp</div><h2>OpenWA session</h2></div>
+          <button class="btn small ghost" id="btnWa">Check</button></div>
+        <div id="waStatus" class="muted">Press Check to ping OpenWA.</div>
+      </div>
+    </section>
+
+    <!-- Menu -->
+    <section class="slide hidden" id="tab-menu">
+      <div class="panel">
+        <div class="eyebrow">Add / edit dish</div>
+        <form id="dishForm">
+          <input type="hidden" id="dId">
+          <label>Name</label><input id="dName" placeholder="Grilled chicken" required>
+          <div class="grid">
+            <div><label>Price (UGX)</label><input id="dPrice" type="number" min="0" placeholder="22000" required></div>
+            <div><label>Category</label><input id="dCategory" placeholder="Mains, Appetizer…"></div>
+          </div>
+          <label>Description</label><input id="dNote" placeholder="Grilled tilapia, greens">
+          <div class="grid">
+            <div><label>Emoji</label><input id="dEmoji" placeholder="🍗"></div>
+            <div><label>Tags (comma separated)</label><input id="dTags" placeholder="chicken, gluten-free"></div>
+          </div>
+          <label>Dietary / allergy tags (comma separated)</label><input id="dDietary" placeholder="vegan, spicy, cheese-free">
+          <div class="grid">
+            <div><label>Image (choose file)</label><input id="dImageFile" type="file" accept="image/*"></div>
+            <div><label>…or image URL</label><input id="dImageUrl" placeholder="https://…"></div>
+          </div>
+          <img id="dPreview" class="thumb" alt="preview">
+          <label style="margin-top:10px"><input id="dActive" type="checkbox" style="width:auto;margin:0" checked> Active (shown on menu)</label>
+          <button class="btn" type="submit">Save dish</button>
+        </form>
+      </div>
+      <div class="panel">
+        <div class="row"><div><div class="eyebrow">Menu</div><h2>All dishes</h2></div>
+          <button class="btn small ghost" id="btnReloadMenu">Refresh</button></div>
+        <div id="dishList"><p class="muted">Loading…</p></div>
+      </div>
+    </section>
+
+    <!-- Customers -->
+    <section class="slide hidden" id="tab-customers">
+      <div class="panel">
+        <label>Search customers (name, phone or email)</label>
+        <input id="custSearch" placeholder="e.g. Mary or 0700">
+        <button class="btn" id="btnSearch">Search</button>
+      </div>
+      <div class="panel" id="custList"><p class="muted">Search to list customers.</p></div>
+    </section>
+
+    <!-- Orders & codes -->
+    <section class="slide hidden" id="tab-orders">
+      <div class="panel">
+        <div class="eyebrow">Redeem a code</div>
+        <h2>Verify / redeem reward code</h2>
+        <input id="redeemCode" placeholder="e.g. MARY-7K2P">
+        <button class="btn" id="btnRedeem">Redeem</button>
+        <div id="redeemResult" class="muted" style="margin-top:10px"></div>
+      </div>
+      <div class="panel">
+        <div class="eyebrow">Orders</div><h2>Recent orders</h2>
+        <div id="orderList"><p class="muted">Loading…</p></div>
+      </div>
+    </section>
+
+    <!-- Messages -->
+    <section class="slide hidden" id="tab-messages">
+      <div class="panel">
+        <div class="row"><div><div class="eyebrow">Outbox</div><h2>Message log</h2></div>
+          <button class="btn small ghost" id="btnReloadMessages">Refresh</button></div>
+        <div id="msgList"><p class="muted">Loading…</p></div>
+      </div>
+    </section>
+
+    <!-- WhatsApp -->
+    <section class="slide hidden" id="tab-whatsapp">
+      <div class="panel">
+        <div class="eyebrow">WhatsApp</div><h2>OpenWA session</h2>
+        <p class="muted" id="waInfo">Not checked yet.</p>
+        <button class="btn" id="btnWa2">Check OpenWA status</button>
+      </div>
+      <div class="panel">
+        <div class="eyebrow">Slow Day Blast</div>
+        <h2>Queue a promo to opted-in customers</h2>
+        <p class="muted">Messages are sent by the sender with spaced delays (never an instant blast).</p>
+        <textarea id="blastBody" rows="3" placeholder="e.g. Slow day! 50% off all mains today. Show this message."></textarea>
+        <label>Audience</label>
+        <select id="blastAudience">
+          <option value="all">All opted-in customers</option>
+          <option value="unredeemed">Customers with unredeemed codes</option>
+          <option value="loyal">Loyal customers (paid orders)</option>
+        </select>
+        <button class="btn" id="btnBlast">Queue blast</button>
+        <div id="blastResult" class="muted" style="margin-top:10px"></div>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let PIN = sessionStorage.getItem("tr_admin_pin") || "";
+  const fmt = n => Number(n).toLocaleString("en-US") + " UGX";
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+  function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600); }
+
+  async function admin(action, extra = {}) {
+    const r = await fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-staff-pin": PIN },
+      body: JSON.stringify({ action, ...extra }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { PIN = ""; sessionStorage.removeItem("tr_admin_pin"); $("main").classList.add("hidden"); $("gate").classList.remove("hidden"); throw new Error("Wrong PIN"); }
+    if (!r.ok) throw new Error(j.error || "Something went wrong");
+    return j;
+  }
+
+  function open() { $("gate").classList.add("hidden"); $("main").classList.remove("hidden"); loadOverview(); loadMenu(); }
+
+  $("btnPin").onclick = () => { PIN = $("pin").value.trim(); sessionStorage.setItem("tr_admin_pin", PIN); open().catch(e => toast(e.message)); };
+  $("btnLogout").onclick = () => { PIN = ""; sessionStorage.removeItem("tr_admin_pin"); $("main").classList.add("hidden"); $("gate").classList.remove("hidden"); };
+  if (PIN) open().catch(e => toast(e.message));
+
+  // Tabs
+  $("tabs").addEventListener("click", e => {
+    const b = e.target.closest(".tab"); if (!b) return;
+    $("tabs").querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === b));
+    document.querySelectorAll("[id^=tab-]").forEach(s => s.classList.add("hidden"));
+    $("tab-" + b.dataset.tab).classList.remove("hidden");
+    if (b.dataset.tab === "overview") loadOverview();
+    if (b.dataset.tab === "menu") loadMenu();
+    if (b.dataset.tab === "customers") $("custList").innerHTML = `<p class="muted">Search to list customers.</p>`;
+    if (b.dataset.tab === "orders") loadOrders();
+    if (b.dataset.tab === "messages") loadMessages();
+  });
+
+  // ----- Overview -----
+  async function loadOverview() {
+    try {
+      const d = await admin("summary");
+      const m = d.messages;
+      $("stats").innerHTML = `
+        <div class="card"><div class="num">${d.customers}</div><div class="lbl">Customers</div></div>
+        <div class="card"><div class="num">${d.activeOrders}</div><div class="lbl">Active orders today</div></div>
+        <div class="card"><div class="num">${d.unredeemedCodes}</div><div class="lbl">Unredeemed 14-day codes</div></div>
+        <div class="card"><div class="num">${d.waReach}</div><div class="lbl">Opted-in WhatsApp reach</div></div>
+        <div class="card"><div class="num">${m.queued}</div><div class="lbl">Messages queued</div></div>
+        <div class="card"><div class="num">${m.sent}</div><div class="lbl">Messages sent</div></div>
+        <div class="card"><div class="num">${m.failed}</div><div class="lbl">Messages failed</div></div>`;
+    } catch (e) { toast(e.message); }
+  }
+  async function loadWa() {
+    try {
+      const d = await admin("openwa-status");
+      const el = $("waStatus") || $("waInfo");
+      const cfg = d.configured === false ? "OpenWA not configured in environment." : null;
+      const state = d.status || "unknown";
+      const cls = d.connected ? "ok" : (d.configured === false ? "" : "bad");
+      if (el) el.innerHTML = `<span class="badge ${cls}">${cfg ? "not configured" : esc(state)}</span> <span class="muted">${d.phone ? "· " + esc(d.phone) : ""}${d.error ? " · " + esc(d.error) : ""}</span>`;
+    } catch (e) { toast(e.message); }
+  }
+  $("btnWa").onclick = loadWa; $("btnWa2").onclick = loadWa;
+
+  // ----- Menu -----
+  let editingId = null;
+  $("btnReloadMenu").onclick = loadMenu;
+  $("dImageFile").onchange = e => {
+    const f = e.target.files?.[0]; if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      $("dPreview").style.display = "block";
+      $("dPreview").src = reader.result;
+      // upload immediately
+      try {
+        const d = await admin("upload-image", { data: reader.result });
+        $("dImageUrl").value = d.url;
+        toast("Image uploaded");
+      } catch (err) { toast(err.message); }
+    };
+    reader.readAsDataURL(f);
+  };
+
+  $("dishForm").onsubmit = async e => {
+    e.preventDefault();
+    const tags = $("dTags").value.split(",").map(s => s.trim()).filter(Boolean);
+    const dietary = $("dDietary").value.split(",").map(s => s.trim()).filter(Boolean);
+    const payload = {
+      id: $("dId").value || null,
+      name: $("dName").value,
+      price: $("dPrice").value,
+      note: $("dNote").value,
+      emoji: $("dEmoji").value,
+      tags,
+      dietary_tags: dietary,
+      category: $("dCategory").value,
+      image_url: $("dImageUrl").value,
+      active: $("dActive").checked,
+    };
+    try {
+      await admin("dish-save", payload);
+      toast("Dish saved");
+      $("dishForm").reset(); $("dId").value = ""; $("dPreview").style.display = "none"; editingId = null;
+      loadMenu();
+    } catch (err) { toast(err.message); }
+  };
+
+  async function loadMenu() {
+    try {
+      const d = await admin("dishes");
+      const box = $("dishList"); box.innerHTML = "";
+      if (!d.dishes.length) { box.innerHTML = `<p class="muted">No dishes yet.</p>`; return; }
+      d.dishes.forEach(dish => {
+        const el = document.createElement("div"); el.className = "dish";
+        el.innerHTML = `
+          ${dish.image_url ? `<img src="${esc(dish.image_url)}" alt="">` : `<div class="info" style="width:52px;height:52px;display:grid;place-items:center;background:var(--panel);border-radius:10px">${esc(dish.emoji || "🍽️")}</div>`}
+          <div class="info"><div class="n">${esc(dish.name)} ${dish.active ? "" : '<span class="badge warn">hidden</span>'}</div>
+          <div class="s">${fmt(dish.price)} · ${esc(dish.category || "—")}</div>
+          <div class="s">${(dish.dietary_tags || []).join(" · ") || "—"}</div></div>
+          <button class="btn small ghost" data-edit="${dish.id}">Edit</button>
+          <button class="btn small ghost" data-del="${dish.id}">Delete</button>`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("[data-edit]").forEach(b => b.onclick = async () => {
+        const dish = d.dishes.find(x => x.id === b.dataset.edit);
+        $("dId").value = dish.id; editingId = dish.id;
+        $("dName").value = dish.name; $("dPrice").value = dish.price; $("dNote").value = dish.note || "";
+        $("dEmoji").value = dish.emoji || ""; $("dTags").value = (dish.tags || []).join(", ");
+        $("dDietary").value = (dish.dietary_tags || []).join(", "); $("dCategory").value = dish.category || "";
+        $("dImageUrl").value = dish.image_url || ""; $("dActive").checked = !!dish.active;
+        $("dPreview").style.display = dish.image_url ? "block" : "none";
+        $("dPreview").src = dish.image_url || "";
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+      box.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+        if (!confirm("Delete this dish?")) return;
+        try { await admin("dish-delete", { id: b.dataset.del }); toast("Done"); loadMenu(); }
+        catch (e) { toast(e.message); }
+      });
+    } catch (e) { toast(e.message); }
+  }
+
+  // ----- Customers -----
+  async function searchCustomers() {
+    try {
+      const d = await admin("customers", { q: $("custSearch").value.trim() });
+      const box = $("custList"); box.innerHTML = "";
+      if (!d.customers.length) { box.innerHTML = `<p class="muted">No customers found.</p>`; return; }
+      d.customers.forEach(c => {
+        const activeCode = (c.codes || []).find(x => x.status === "active" && new Date(x.expires_at) > new Date());
+        const el = document.createElement("div"); el.className = "row";
+        el.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600">${esc(c.name)} <span class="muted-sm">${esc(c.phone)}</span></div>
+            <div class="muted-sm">${esc(c.email || "no email")} · ${c.points} pts · born ${esc(c.birthday)}</div>
+            <div class="muted-sm">Referral: ${esc(c.referral_code || "—")} · ${activeCode ? "Code: " + esc(activeCode.code) + " (active)" : "No active code"}</div>
+            ${c.whatsapp_opt_in ? '<span class="badge ok">WA on</span>' : '<span class="badge bad">WA off</span>'}
+            ${c.opted_out_at ? '<span class="badge warn">opted out ' + new Date(c.opted_out_at).toLocaleDateString() + '</span>' : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <button class="btn small ghost" data-toggle="${c.id}" data-opt="${c.whatsapp_opt_in ? "0" : "1"}">${c.whatsapp_opt_in ? "Turn off WA" : "Turn on WA"}</button>
+            <button class="btn small ghost" data-msgs="${c.id}">Messages</button>
+          </div>`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("[data-toggle]").forEach(b => b.onclick = async () => {
+        try { await admin("customer-toggle-optin", { customer_id: b.dataset.toggle, opt_in: b.dataset.opt === "1" }); toast("Updated"); loadOverview(); $("btnSearch").click(); }
+        catch (e) { toast(e.message); }
+      });
+      box.querySelectorAll("[data-msgs]").forEach(b => b.onclick = async () => {
+        try {
+          const d = await admin("customer-messages", { customer_id: b.dataset.msgs });
+          const box2 = document.createElement("div");
+          box2.style.marginTop = "10px";
+          if (!d.messages.length) box2.innerHTML = `<p class="muted">No messages.</p>`;
+          d.messages.forEach(m => {
+            const row = document.createElement("div"); row.className = "row";
+            row.innerHTML = `<div style="flex:1;min-width:0"><div class="muted-sm">${esc(m.kind)} · ${esc(m.channel)} · ${esc(m.status)} · ${new Date(m.created_at).toLocaleString()}</div>
+              <div class="muted-sm">${esc(m.body)}</div></div></div>`;
+            box2.appendChild(row);
+          });
+          const existing = box.querySelector(".msglist");
+          if (existing) existing.remove(); else { const w = document.createElement("div"); w.className = "msglist"; w.appendChild(box2); box.appendChild(w); }
+        } catch (e) { toast(e.message); }
+      });
+    } catch (e) { toast(e.message); }
+  }
+  $("btnSearch").onclick = searchCustomers;
+
+  // ----- Orders & codes -----
+  async function loadOrders() {
+    try {
+      const d = await admin("orders");
+      const box = $("orderList"); box.innerHTML = "";
+      if (!d.orders.length) { box.innerHTML = `<p class="muted">No orders yet.</p>`; return; }
+      d.orders.forEach(o => {
+        const el = document.createElement("div"); el.className = "row";
+        el.innerHTML = `<div style="flex:1;min-width:0">
+            <div style="font-weight:600">Table ${esc(o.table_no)} · ${esc(o.customers?.name || "Guest")} <span class="badge">${esc(o.status)}</span></div>
+            <div class="muted-sm">${(o.order_items || []).map(i => `${i.qty}× ${esc(i.name)}`).join(", ")}</div>
+            <div class="muted-sm">${fmt(o.total)} ${o.discount ? "(discount " + fmt(o.discount) + ")" : ""} · ${new Date(o.created_at).toLocaleString()}</div>
+          </div>`;
+        box.appendChild(el);
+      });
+    } catch (e) { toast(e.message); }
+  }
+  $("btnRedeem").onclick = async () => {
+    try {
+      const d = await admin("redeem-code", { code: $("redeemCode").value });
+      $("redeemResult").innerHTML = `<span class="badge ok">${esc(d.status)}</span> <span class="muted">${esc(d.customer || "")} ${d.points != null ? "· now " + d.points + " pts" : ""}</span>`;
+      loadOrders();
+    } catch (e) { $("redeemResult").innerHTML = `<span class="badge bad">${esc(e.message)}</span>`; }
+  };
+
+  // ----- Messages -----
+  async function loadMessages() {
+    try {
+      const d = await admin("messages");
+      const box = $("msgList"); box.innerHTML = "";
+      if (!d.messages.length) { box.innerHTML = `<p class="muted">No messages.</p>`; return; }
+      d.messages.forEach(m => {
+        const el = document.createElement("div"); el.className = "row";
+        const badgeCls = m.status === "sent" ? "ok" : m.status === "failed" ? "bad" : "warn";
+        el.innerHTML = `<div style="flex:1;min-width:0">
+            <div class="muted-sm">${esc(m.kind)} · ${esc(m.channel)} · ${esc(m.customers?.phone || "?")} · <span class="badge ${badgeCls}">${esc(m.status)}</span></div>
+            <div class="muted-sm">${esc(m.body)}</div>
+            <div class="muted-sm">${new Date(m.created_at).toLocaleString()}</div>
+          </div>
+          ${m.status === "failed" ? `<button class="btn small ghost" data-retry="${m.id}">Retry</button>` : ""}`;
+        box.appendChild(el);
+      });
+      box.querySelectorAll("[data-retry]").forEach(b => b.onclick = async () => {
+        try { await admin("retry-message", { id: b.dataset.retry }); toast("Queued for retry"); loadMessages(); }
+        catch (e) { toast(e.message); }
+      });
+    } catch (e) { toast(e.message); }
+  }
+  $("btnReloadMessages").onclick = loadMessages;
+
+  // ----- Blast -----
+  $("btnBlast").onclick = async () => {
+    const body = $("blastBody").value.trim();
+    if (!body) { toast("Type a message first"); return; }
+    try {
+      const r = await fetch("/api/blast", { method: "POST", headers: { "Content-Type": "application/json", "x-staff-pin": PIN }, body: JSON.stringify({ body, audience: $("blastAudience").value }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Blast failed");
+      $("blastResult").innerHTML = `<span class="badge ok">Queued ${j.queued}</span> <span class="muted">for ${esc(j.audience)}</span>`;
+      toast("Blast queued — sent with spaced delays");
+    } catch (e) { $("blastResult").innerHTML = `<span class="badge bad">${esc(e.message)}</span>`; }
+  };
+</script>
+</body>
+</html>

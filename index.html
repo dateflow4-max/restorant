@@ -124,6 +124,7 @@
       <div class="field" id="fName"><label>Name</label><input id="inName" placeholder="Mary Nakato" autocomplete="name"><div class="err" id="eName"></div></div>
       <div class="field" id="fPhone"><label>Phone number</label><input id="inPhone" placeholder="0700 000 000" inputmode="tel" autocomplete="tel"><div class="err" id="ePhone"></div></div>
       <div class="field" id="fBday"><label>Birthday</label><input id="inBday" type="date"><div class="err" id="eBday"></div></div>
+      <div class="field" id="fEmail"><label>Email (optional)</label><input id="inEmail" type="email" placeholder="you@example.com" autocomplete="email"><div class="err" id="eEmail"></div></div>
       <button class="btn" id="btnSignup">Get my code</button>
       <button class="btn ghost" data-go="scan">Back</button>
     </div>
@@ -318,23 +319,25 @@
   }
   $("btnSignup").onclick = async () => {
     const name = $("inName").value.trim(), phone = $("inPhone").value.trim(), birthday = $("inBday").value;
+    const email = $("inEmail").value.trim();
     let ok = true;
     ok = setErr("fName", "eName", name.length < 2 ? "Please enter your name." : "") && ok;
     ok = setErr("fPhone", "ePhone", !/^(\+?256|0)[\d\s]{9,13}$/.test(phone) ? "Enter a valid number, like 0700 000 000." : "") && ok;
     const today = new Date().toISOString().slice(0, 10);
     ok = setErr("fBday", "eBday", !birthday ? "Add your birthday so we can send your gift." : (birthday > today ? "Birthday can't be in the future." : "")) && ok;
+    ok = setErr("fEmail", "eEmail", email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? "Enter a valid email, or leave blank." : "") && ok;
     if (!ok) { toast("Please check the highlighted fields", false); return; }
 
     const btn = $("btnSignup"); btn.disabled = true; btn.textContent = "Creating your code…";
     try {
-      const d = await api("signup", { method: "POST", body: { name, phone, birthday } });
+      const d = await api("signup", { method: "POST", body: { name, phone, birthday, email } });
       S.customer = { name: d.name, code: d.code, expires_at: d.expires_at, reminder_at: d.reminder_at };
       localStorage.setItem("tr_customer", JSON.stringify(S.customer));
       renderCode(d.returning);
       show("code");
     } catch (e) {
       if (e.field) {
-        const map = { name: ["fName", "eName"], phone: ["fPhone", "ePhone"], birthday: ["fBday", "eBday"] };
+        const map = { name: ["fName", "eName"], phone: ["fPhone", "ePhone"], birthday: ["fBday", "eBday"], email: ["fEmail", "eEmail"] };
         const [f, er] = map[e.field]; setErr(f, er, e.message);
       }
       toast(e.message, false);
@@ -383,9 +386,15 @@
       const q = S.cart[d.id] || 0;
       const r = document.createElement("div");
       r.className = "row"; r.style.animationDelay = (i * 0.05) + "s";
+      const img = d.image_url
+        ? `<img src="${d.image_url}" alt="${d.name}" style="width:56px;height:56px;border-radius:14px;object-fit:cover;background:linear-gradient(180deg,#3a2818,#241809)">`
+        : `<div class="img">${d.emoji || "🍽️"}</div>`;
+      const tags = (d.dietary_tags || []).length
+        ? `<div class="note">${(d.dietary_tags || []).join(" · ")}${d.gluten_free ? " · GF" : ""}</div>`
+        : "";
       r.innerHTML = `
-        <div class="img">${d.emoji || "🍽️"}</div>
-        <div class="info"><div class="name">${d.name}</div><div class="note">${d.note || ""}</div><div class="price">${fmt(d.price)}</div></div>
+        ${img}
+        <div class="info"><div class="name">${d.name}</div><div class="note">${d.note || ""}</div>${tags}<div class="price">${fmt(d.price)}</div></div>
         <div class="stepper"><button data-id="${d.id}" data-a="-1">−</button><span>${q}</span><button data-id="${d.id}" data-a="1">+</button></div>`;
       box.appendChild(r);
     });
@@ -426,6 +435,9 @@
     else if (q.includes("chicken")) { list = D.filter(d => d.tags.includes("chicken")); msg = "Our chicken dishes:"; }
     else if (q.includes("fish")) { list = D.filter(d => d.tags.includes("fish")); msg = "Our fish dish:"; }
     else if (q.includes("veg")) { list = D.filter(d => d.tags.includes("vegetarian")); msg = "Vegetarian options:"; }
+    else if (q.includes("vegan")) { list = D.filter(d => (d.dietary_tags || []).includes("vegan") || d.tags.includes("vegan")); msg = "Our vegan options:"; }
+    else if (q.includes("spicy")) { list = D.filter(d => (d.dietary_tags || []).includes("spicy") || d.tags.includes("spicy")); msg = "Our spicy dishes:"; }
+    else if (q.includes("cheese") || q.includes("dairy")) { list = D.filter(d => !(d.dietary_tags || []).includes("cheese-free") && !(d.tags || []).includes("cheese-free")); msg = "Dairy-free options (staff confirm allergies before serving):"; }
     else if (q.includes("appetizer") || q.includes("starter") || q.includes("free") || q.includes("reward")) { list = D.filter(d => d.tags.includes("appetizer")); msg = "Your free appetizer works on these:"; }
     else msg = "I can help with dishes, prices and dietary needs. Try \"cheapest\", \"chicken\" or \"gluten-free\".";
     return { msg, list };

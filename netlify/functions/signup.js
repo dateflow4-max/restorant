@@ -15,12 +15,14 @@ exports.handler = async (event) => {
     const name = String(body.name || "").trim();
     const phone = normPhone(body.phone);
     const birthday = String(body.birthday || "");
+    const email = String(body.email || "").trim();
     const referredBy = body.referred_by ? String(body.referred_by) : null;
 
     if (name.length < 2) return json(400, { error: "Please enter your name.", field: "name" });
     if (!phone) return json(400, { error: "Enter a valid number, like 0700 000 000.", field: "phone" });
     if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return json(400, { error: "Add your birthday so we can send your gift.", field: "birthday" });
     if (birthday > new Date().toISOString().slice(0, 10)) return json(400, { error: "Birthday can't be in the future.", field: "birthday" });
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: "Enter a valid email, or leave it blank.", field: "email" });
 
     const sb = db();
 
@@ -30,6 +32,10 @@ exports.handler = async (event) => {
     if (exErr) { console.error("Lookup failed:", exErr.message); return json(500, { error: "Could not check your number. Please try again." }); }
 
     if (existing) {
+      // If they gave an email, save it
+      if (email) {
+        await sb.from("customers").update({ email }).eq("id", existing.id);
+      }
       const { data: active } = await sb
         .from("codes")
         .select("code, expires_at, reminder_at")
@@ -67,7 +73,7 @@ exports.handler = async (event) => {
     if (!customerId) {
       const { data: created, error: cErr } = await sb
         .from("customers")
-        .insert({ name, phone, birthday, whatsapp_opt_in: true, referred_by: referrerId || null })
+        .insert({ name, phone, birthday, email: email || null, whatsapp_opt_in: true, referred_by: referrerId || null })
         .select("id, name")
         .single();
       if (cErr) { console.error("Customer insert failed:", cErr.message); return json(500, { error: "Could not save your details. Please try again." }); }

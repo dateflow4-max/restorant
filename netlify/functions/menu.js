@@ -6,11 +6,11 @@ const supabase = createClient(
 );
 
 exports.handler = async () => {
-  const { data, error } = await supabase
-    .from("dishes")
-    .select("id, name, price, note, emoji, tags, gluten_free")
-    .eq("active", true)
-    .order("sort");
+    const { data, error } = await supabase
+      .from("dishes")
+      .select("id, name, price, note, emoji, tags, gluten_free, image_url, category, dietary_tags, sort")
+      .eq("active", true)
+      .order("sort");
 
   if (error) {
     return { statusCode: 500, body: JSON.stringify({ error: error.message }) };
